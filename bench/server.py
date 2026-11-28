@@ -1,12 +1,13 @@
 import argparse
 
 from bench.brushes import read_brush
+from bench.changeover import run_changeover
 from bench.cleanup import read_cleaning_record, return_and_clean
 from bench.issue import read_current_issue
 from bench.loading import load_and_issue, read_fill
 from bench.store import bench_transaction, initialize_bench_store
 from workshop_data import Problem, identifier, positive_integer
-from workshop_http import WorkshopHandler, bind_server, detail, form, form_integer, link
+from workshop_http import WorkshopHandler, bind_server, detail, form, form_identifier_list, form_integer, link
 
 
 class BenchRequestHandler(WorkshopHandler):
@@ -18,12 +19,16 @@ class BenchRequestHandler(WorkshopHandler):
             '讲评册签存后，凭原场次号归还并清洗。</p>'
             f'<p>{link(self.server.peer, "打开试涂讲评台")}</p></section>'
             + form('装填并领刷', '/load', (('brush', '刷具号', 'P'), ('session', '场次号', 'S1'), ('glaze', '实际装填釉种号', 'red')))
+            + form('同场换色：实洗并装填蓝釉', '/changeover',
+                   (('session', '换色场次号', 'S1'), ('brush', '刷具号', 'P'), ('operation', '换色操作号', 'C1'),
+                    ('glaze', '实际装填釉种号', 'blue'), ('pending', '失答红单号，逗号分隔，可留空', 'R1,R2')))
             + form('确认归还清洗', '/clean', (('brush', '刷具号', 'P'), ('session', '已关闭场次号', 'S1')))
             + form('查刷具', '/brush', (('brush', '刷具号', 'P'),), method='get')
             + form('查当前领用', '/issue', (('issue', '领刷号', ''),), method='get')
             + form('查清洗记录', '/cleaning', (('cleaning', '清洗号', ''),), method='get')
         )
-        return 200, {'workstation': 'bench', 'actions': ['load', 'clean', 'brush', 'issue', 'fill', 'cleaning']}, body
+        return 200, {'workstation': 'bench',
+                     'actions': ['load', 'changeover', 'clean', 'brush', 'issue', 'fill', 'cleaning']}, body
 
     def dispatch(self, method, route, fields):
         db_path = self.server.db_path
@@ -33,6 +38,14 @@ class BenchRequestHandler(WorkshopHandler):
             result = load_and_issue(db_path, fields.get('brush'), fields.get('session'), fields.get('glaze'))
             handoff = link(self.server.peer + '/', '带领刷号去试涂讲评台开场')
             return 201, result, detail('装填与领用已记录', result, (handoff,))
+        if method == 'POST' and route == '/changeover':
+            pending = form_identifier_list(fields.get('pending')) if self.headers.get_content_type() == \
+                'application/x-www-form-urlencoded' else fields.get('pending', [])
+            result = run_changeover(db_path, self.server.peer, fields.get('session'), fields.get('brush'),
+                                    fields.get('operation'), fields.get('glaze'), pending or [])
+            return 200, result, detail('同场换色已完成实洗与蓝釉装填', result,
+                                       (link(self.server.peer + '/workbench', '回试涂页查看可用釉色',
+                                             session=result['session']),))
         if method == 'POST' and route == '/clean':
             result = return_and_clean(db_path, self.server.peer, fields.get('brush'), fields.get('session'))
             return 201, result, detail('已归还清洗', result, (link('/brush', '查询清洁刷具', brush=result['brush']),))

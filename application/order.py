@@ -4,6 +4,6 @@ def next_stroke_sequence(db, session):
 
 
 def read_ordered_strokes(db, session):
-    rows = db.execute('''SELECT session, operation, cell, brush, sequence FROM receipts
-                         WHERE session = ? ORDER BY sequence''', (session,))
+    rows = db.execute('''SELECT session, operation, cell, brush, sequence, glaze, cleaning
+                         FROM receipts WHERE session = ? ORDER BY sequence''', (session,))
     return [dict(row) for row in rows]

@@ -1,14 +1,15 @@
 from application.store import teaching_transaction
 from design.release import read_release
 from session.readiness import check_readiness, fetch_current_issue
-from session.roster import require_session
+from session.roster import require_session, switchable_flag
 from workshop_data import Problem, identifier, positive_integer
 
 
-def open_session(path, bench_url, session, release, issue):
+def open_session(path, bench_url, session, release, issue, switchable=False):
     session = identifier(session, 'session')
     release = positive_integer(release, 'release')
     issue = positive_integer(issue, 'issue')
+    switchable = switchable_flag(switchable)
     with teaching_transaction(path, write=False) as db:
         if require_session(db, session)['state'] != 'pending':
             raise Problem(409, 'already_started', '只有待备料场次可开放')
@@ -19,6 +20,7 @@ def open_session(path, bench_url, session, release, issue):
     with teaching_transaction(path) as db:
         if require_session(db, session)['state'] != 'pending':
             raise Problem(409, 'already_started', '只有待备料场次可开放')
-        db.execute('''UPDATE sessions SET state = 'open', release_id = ?, issue_id = ?, fill_id = ?, brush = ?
-                      WHERE id = ?''', (release, binding['issue'], binding['fill'], binding['brush'], session))
+        db.execute('''UPDATE sessions SET state = 'open', release_id = ?, issue_id = ?, fill_id = ?, brush = ?,
+                      switchable = ? WHERE id = ?''',
+                   (release, binding['issue'], binding['fill'], binding['brush'], switchable, session))
         return require_session(db, session)

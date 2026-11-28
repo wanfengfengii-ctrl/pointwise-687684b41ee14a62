@@ -60,6 +60,26 @@ def peer_read(origin, route, **parameters):
     raise Problem(503, 'peer_unavailable', '另一工作台暂不可查证，请稍后重试')
 
 
+def peer_write(origin, route, payload):
+    endpoint = local_origin(origin) + '/api' + route
+    request = Request(endpoint, data=json.dumps(payload).encode('utf-8'),
+                      headers={'Content-Type': 'application/json', 'Accept': 'application/json'}, method='POST')
+    try:
+        with open_local(request) as response:
+            value = json.load(response)
+            if isinstance(value, dict):
+                return value
+    except HTTPError as error:
+        with error:
+            details = json.loads(error.read().decode('utf-8'))
+        if isinstance(details, dict) and 'error' in details:
+            raise Problem(error.code, details['error'], details.get('message', '对台拒绝本次办理'),
+                          **{key: item for key, item in details.items() if key not in ('error', 'message')})
+    except (URLError, OSError, ValueError):
+        pass
+    raise Problem(503, 'peer_unavailable', '另一工作台暂不可确认，请稍后再按原操作号续办')
+
+
 def bind_server(handler, path, port, peer):
     peer = local_origin(peer)
     server = ThreadingHTTPServer(('127.0.0.1', port), handler)
@@ -104,6 +124,14 @@ def form_integer_list(value):
     if not value.strip():
         return []
     return [form_integer(piece) for piece in value.split(',')]
+
+
+def form_identifier_list(value):
+    if not isinstance(value, str):
+        return value
+    if not value.strip():
+        return []
+    return [piece.strip() for piece in value.split(',') if piece.strip()]
 
 
 def pairs(text):

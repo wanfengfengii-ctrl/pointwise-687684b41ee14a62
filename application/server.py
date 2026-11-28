@@ -1,6 +1,6 @@
 import argparse
 
-from application.receipts import find_receipt
+from application.receipts import find_receipt, public_receipt
 from application.store import initialize_teaching_store, teaching_transaction
 from application.strokes import apply_stroke
 from application.workbench import build_workbench_view, render_workbench
@@ -9,10 +9,13 @@ from design.panels import read_revision, register_revision
 from design.release import read_release, release_sheet
 from review.eligibility import finish_session, review_status
 from review.lookup import lookup_book, render_book
+from review.reconcile import reconcile_order
+from session.changeover_flow import confirm_changeover, precheck_changeover
 from session.opening import open_session
-from session.roster import read_session, read_session_state, register_session
+from session.roster import read_session, read_session_state, register_session, require_session
 from workshop_data import Problem, identifier, positive_integer
-from workshop_http import WorkshopHandler, bind_server, detail, form, form_integer, form_integer_list, link
+from workshop_http import (WorkshopHandler, bind_server, detail, form, form_identifier_list, form_integer,
+                           form_integer_list, link)
 
 
 class TeachingRequestHandler(WorkshopHandler):
@@ -20,7 +23,7 @@ class TeachingRequestHandler(WorkshopHandler):
 
     def home(self):
         guidance = ('<section><h2>单色试片</h2><p>先冻结试格并登记场次。'
-                    '到备料台装填领刷后，用拿到的领刷号开放试涂。</p>'
+                    '到备料台装填领刷后，用拿到的领刷号开放试涂。开场可选择同场换色模式。</p>'
                     f'<p>{link(self.server.peer, "打开备料清洗台")} · {link("/glazes", "查看釉种")}</p></section>')
         preparation = (
             form('登记或更新釉种名称', '/glazes', (('glaze', '釉种号', ''), ('label', '显示名称', '')))
@@ -31,7 +34,9 @@ class TeachingRequestHandler(WorkshopHandler):
             + form('冻结作业', '/release', (('revision', '修订号', 'D1'), ('glaze', '釉种号', 'red'),
                                            ('targets', '目标格，以逗号分隔', '1,2')))
             + form('登记场次', '/session', (('session', '场次号', 'S1'), ('desk', '桌位', '南窗一桌')))
-            + form('开放试涂', '/open', (('session', '场次号', 'S1'), ('release', '作业号', ''), ('issue', '领刷号', '')))
+            + form('开放试涂（勾选后为同场换色场）', '/open',
+                   (('session', '场次号', 'S1'), ('release', '作业号', ''), ('issue', '领刷号', '')),
+                   hidden={'switchable': '1'})
         )
         lookups = (form('打开试涂页', '/workbench', (('session', '场次号', 'S1'),), method='get')
                    + form('核对讲评', '/review', (('session', '场次号', 'S1'),), method='get')
@@ -52,6 +57,10 @@ class TeachingRequestHandler(WorkshopHandler):
             if result['state'] == 'closed':
                 return 200, result, render_book(result)
             body = detail('现场讲评', result)
+            if result.get('pending'):
+                body += form('核回失答红单', '/reconcile',
+                             (('operation', '失答红单操作号', result['pending'][0]),),
+                             hidden={'session': result['session']})
             body += form('关闭并签册', '/finish', (('notes', '讲评说明', ''),), hidden={'session': result['session']})
             return 200, result, body
         with teaching_transaction(path, write=False) as db:
@@ -69,10 +78,12 @@ class TeachingRequestHandler(WorkshopHandler):
                 result = build_workbench_view(db, identifier(fields.get('session'), 'session'))
                 return 200, result, render_workbench(result)
             elif route == '/receipt':
-                result = find_receipt(db, identifier(fields.get('session'), 'session'),
-                                      identifier(fields.get('operation'), 'operation'))
-                if result is None:
+                session = identifier(fields.get('session'), 'session')
+                station = require_session(db, session)
+                receipt = find_receipt(db, session, identifier(fields.get('operation'), 'operation'))
+                if receipt is None:
                     raise Problem(404, 'receipt_missing', '该场次没有此操作号的原执')
+                result = public_receipt(receipt, bool(station['switchable']))
                 return 200, result, self.receipt_page(result)
             elif route == '/book':
                 result = lookup_book(db, form_integer(fields.get('book')))
@@ -86,18 +97,37 @@ class TeachingRequestHandler(WorkshopHandler):
     def write_action(self, route, fields):
         path = self.server.db_path
         session = fields.get('session')
+        is_form = self.headers.get_content_type() == 'application/x-www-form-urlencoded'
         if route == '/open':
             result = open_session(path, self.server.peer, session,
-                                  self.input_integer(fields.get('release')), self.input_integer(fields.get('issue')))
+                                  self.input_integer(fields.get('release')), self.input_integer(fields.get('issue')),
+                                  fields.get('switchable', False))
             jump = link('/workbench', '进入本场试涂', session=session)
             return 200, result, detail('场次已开放', result, (jump,))
         if route == '/apply':
-            result = apply_stroke(path, session, self.input_integer(fields.get('cell')), fields.get('brush'), fields.get('operation'))
+            result = apply_stroke(path, session, self.input_integer(fields.get('cell')), fields.get('brush'),
+                                  fields.get('operation'), fields.get('glaze'))
             return 200, result, self.receipt_page(result)
         if route == '/finish':
             result = finish_session(path, session, fields.get('notes', ''))
             next_links = (link('/book', '按原册号查领', book=result['book']), link(self.server.peer, '到备料台归还清洗'))
             return 201, result, detail('已签存讲评册', {'book': result['book']}, next_links) + render_book(result)
+        if route == '/changeover-check':
+            pending = form_identifier_list(fields.get('pending')) if is_form else fields.get('pending', [])
+            result = precheck_changeover(path, session, fields.get('operation'), fields.get('glaze'), pending or [])
+            return 200, result, detail('换色前置核对通过', result)
+        if route == '/changeover-confirm':
+            payload = dict(fields)
+            for name in ('cleaning', 'blue_issue', 'blue_fill', 'red_issue'):
+                payload[name] = form_integer(payload[name]) if is_form else payload[name]
+            if is_form:
+                payload['pending'] = form_identifier_list(payload.get('pending'))
+            result = confirm_changeover(path, payload)
+            return 200, result, detail('换色现场记录已固定', result)
+        if route == '/reconcile':
+            result = reconcile_order(path, self.server.peer, session, fields.get('operation'))
+            return 200, result, detail('失答红单核回结论', result,
+                                      (link('/review', '回讲评', session=session),))
         if route not in ('/glazes', '/revision', '/release', '/session'):
             raise Problem(404, 'route_missing', '没有此试涂讲评台入口')
         with teaching_transaction(path) as db:

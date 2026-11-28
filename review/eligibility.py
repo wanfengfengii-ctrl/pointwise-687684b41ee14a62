@@ -3,6 +3,7 @@ from application.store import teaching_transaction
 from design.release import read_release
 from review.book import read_session_book, seal_book
 from review.coverage import calculate_coverage
+from session.changeover import list_open_pending, read_changeover
 from session.closing import close_session
 from session.roster import require_session
 from workshop_data import Problem, identifier, label
@@ -11,9 +12,11 @@ from workshop_data import Problem, identifier, label
 def assess(db, station):
     sheet = read_release(db, station['release'])
     session = station['session']
+    pending = list_open_pending(db, session) if station['switchable'] else []
     coverage = calculate_coverage(sheet['targets'], read_ordered_strokes(db, session),
-                                  session=session, brush=station['brush'])
-    return sheet, coverage
+                                  session=session, brush=station['brush'], pending_operations=pending,
+                                  switchable=bool(station['switchable']))
+    return sheet, coverage, pending
 
 
 def review_status(path, session):
@@ -24,8 +27,12 @@ def review_status(path, session):
             raise Problem(409, 'session_not_started', '场次开场后才能核对讲评')
         if station['state'] == 'closed':
             return {'state': 'closed', **read_session_book(db, session)}
-        sheet, coverage = assess(db, station)
-        return {'session': session, 'state': 'open', 'release': sheet, **coverage}
+        sheet, coverage, pending = assess(db, station)
+        result = {'session': session, 'state': 'open', 'release': sheet, **coverage}
+        if station['switchable']:
+            result['pending'] = pending
+            result['changeover'] = read_changeover(db, session)
+        return result
 
 
 def finish_session(path, session, notes):
@@ -35,9 +42,13 @@ def finish_session(path, session, notes):
         station = require_session(db, session)
         if station['state'] != 'open':
             raise Problem(409, 'session_not_open', '只有开放场次可以签册')
-        sheet, coverage = assess(db, station)
+        sheet, coverage, pending = assess(db, station)
+        if pending:
+            raise Problem(409, 'pending_unresolved', '失答旧单仍待核，不能签册', pending=pending,
+                          coverage=coverage['coverage'], covered=coverage['covered'], missing=coverage['missing'])
         if coverage['missing']:
             raise Problem(409, 'coverage_incomplete', '目标格尚未涂齐，本场保持开放',
                           coverage=coverage['coverage'], covered=coverage['covered'], missing=coverage['missing'])
         close_session(db, session)
-        return seal_book(db, station, sheet, coverage, notes)
+        changeover = read_changeover(db, session) if station['switchable'] else None
+        return seal_book(db, station, sheet, coverage, notes, changeover)

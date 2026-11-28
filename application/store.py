@@ -12,16 +12,26 @@ def teaching_transaction(path, *, write=True):
 
 
 def initialize_teaching_store(path):
-    from application.receipts import RECEIPT_SCHEMA
+    from application.receipts import RECEIPT_SCHEMA, migrate_receipts
     from design.glazes import GLAZE_SCHEMA, seed_sample_glazes
     from design.panels import PANEL_SCHEMA, seed_sample_revision
     from design.release import RELEASE_SCHEMA
     from review.book import BOOK_SCHEMA
-    from session.roster import SESSION_SCHEMA
+    from session.changeover import CHANGEOVER_SCHEMA, PENDING_SCHEMA
+    from session.roster import SESSION_SCHEMA, migrate_sessions
 
     sample = read_sample()
     with closing(connect_teaching_store(path)) as db:
-        install_schema(db, (PANEL_SCHEMA, GLAZE_SCHEMA, RELEASE_SCHEMA, SESSION_SCHEMA, RECEIPT_SCHEMA, BOOK_SCHEMA))
+        install_schema(db, (PANEL_SCHEMA, GLAZE_SCHEMA, RELEASE_SCHEMA, SESSION_SCHEMA,
+                            RECEIPT_SCHEMA, BOOK_SCHEMA, CHANGEOVER_SCHEMA, PENDING_SCHEMA))
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            migrate_sessions(db)
+            migrate_receipts(db)
+            db.execute('COMMIT')
+        except BaseException:
+            db.execute('ROLLBACK')
+            raise
     with teaching_transaction(path) as db:
         seed_sample_revision(db, sample['panel'])
         seed_sample_glazes(db, sample['glazes'])

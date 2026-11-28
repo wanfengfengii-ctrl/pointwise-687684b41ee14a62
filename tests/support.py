@@ -1,7 +1,5 @@
-from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, field
+from contextlib import ExitStack
 from tempfile import TemporaryDirectory
-from threading import Event, Lock
 from unittest import TestCase
 
 from application.server import TeachingRequestHandler
@@ -9,75 +7,8 @@ from application.store import teaching_transaction
 from bench.server import BenchRequestHandler
 from bench.store import bench_transaction
 from demo import request, running_workshop
-from workshop_data import Problem, read_sample
-
-
-@dataclass
-class Gate:
-    method: str
-    route: str
-    fields: dict
-    entered: Event = field(default_factory=Event)
-    proceed: Event = field(default_factory=Event)
-
-    def matches(self, method, route, fields):
-        return self.method == method and self.route == route and all(fields.get(k) == v for k, v in self.fields.items())
-
-
-class WireControl:
-    def __init__(self):
-        self.lock = Lock()
-        self.holds = []
-        self.drops = []
-
-    @contextmanager
-    def armed(self, queue, gate):
-        with self.lock:
-            queue.append(gate)
-        try:
-            yield gate
-        finally:
-            gate.proceed.set()
-            with self.lock:
-                if gate in queue:
-                    queue.remove(gate)
-
-    def hold(self, method, route, **fields):
-        return self.armed(self.holds, Gate(method, route, fields))
-
-    def lose_response(self, method, route, **fields):
-        return self.armed(self.drops, Gate(method, route, fields))
-
-    def claim(self, queue, method, route, fields):
-        with self.lock:
-            for index, gate in enumerate(queue):
-                if gate.matches(method, route, fields):
-                    return queue.pop(index)
-        return None
-
-    def handler(self, parent):
-        control = self
-
-        class Controlled(parent):
-            def dispatch(self, method, route, fields):
-                self.wire_action = (method, route, fields)
-                gate = control.claim(control.holds, *self.wire_action)
-                if gate is not None:
-                    gate.entered.set()
-                    if not gate.proceed.wait(8):
-                        raise Problem(503, 'test_hold_timeout', '测试夹具未释放请求')
-                return super().dispatch(method, route, fields)
-
-            def reply(self, status, result, body):
-                if 200 <= status < 300 and hasattr(self, 'wire_action'):
-                    gate = control.claim(control.drops, *self.wire_action)
-                    if gate is not None:
-                        self.close_connection = True
-                        gate.entered.set()
-                        return
-                super().reply(status, result, body)
-
-        return Controlled
+from tests.wire import WireControl
+from workshop_data import read_sample
 
 
 class WorkshopTest(TestCase):
@@ -120,18 +51,33 @@ class WorkshopTest(TestCase):
     def open_fields(self, release, issue, session='S1'):
         return {'session': session, 'release': release['release'], 'issue': issue['issue']}
 
-    def prepare(self, session='S1', *, targets=None, glaze='red'):
+    def prepare(self, session='S1', *, targets=None, glaze='red', switchable=False):
         release = self.release(targets=targets, glaze=glaze)
         self.register(session)
         issue = self.load(session, glaze)
-        self.call('teaching', '/open', form_body=True, fields=self.open_fields(release, issue, session))
+        self.call('teaching', '/open', form_body=True,
+                  fields={**self.open_fields(release, issue, session),
+                          **({'switchable': '1'} if switchable else {})})
         return release, issue
 
-    def stroke_fields(self, operation, cell, *, session='S1', brush='P'):
-        return {'session': session, 'operation': operation, 'cell': cell, 'brush': brush}
+    def changeover(self, operation='C1', *, session='S1', brush='P', pending=None, status=200):
+        return self.call('bench', '/changeover', status, form_body=True,
+                         fields={'session': session, 'brush': brush, 'operation': operation, 'glaze': 'blue',
+                                 'pending': ','.join(pending or [])})
 
-    def apply(self, operation, cell, status=200, *, session='S1', brush='P', page=False):
-        return self.call('teaching', '/apply', status, fields=self.stroke_fields(operation, cell, session=session, brush=brush),
+    def reconcile(self, operation, *, session='S1', status=200):
+        return self.call('teaching', '/reconcile', status, form_body=True,
+                         fields={'session': session, 'operation': operation})
+
+    def stroke_fields(self, operation, cell, *, session='S1', brush='P', glaze=None):
+        fields = {'session': session, 'operation': operation, 'cell': cell, 'brush': brush}
+        if glaze is not None:
+            fields['glaze'] = glaze
+        return fields
+
+    def apply(self, operation, cell, status=200, *, session='S1', brush='P', page=False, glaze=None):
+        return self.call('teaching', '/apply', status,
+                         fields=self.stroke_fields(operation, cell, session=session, brush=brush, glaze=glaze),
                          page=page, form_body=True)
 
     def finish(self, session='S1', status=201):
@@ -144,9 +90,11 @@ class WorkshopTest(TestCase):
     def count(self, table):
         # Only these fixed statements run against the isolated test databases.
         teaching = {'releases': 'SELECT count(*) FROM releases', 'books': 'SELECT count(*) FROM books',
-                    'receipts': 'SELECT count(*) FROM receipts'}
+                    'receipts': 'SELECT count(*) FROM receipts', 'changeovers': 'SELECT count(*) FROM changeovers',
+                    'pending_orders': 'SELECT count(*) FROM pending_orders'}
         bench = {'fills': 'SELECT count(*) FROM fills', 'issues': 'SELECT count(*) FROM issues',
-                 'cleanings': 'SELECT count(*) FROM cleanings'}
+                 'cleanings': 'SELECT count(*) FROM cleanings',
+                 'bench_changeovers': 'SELECT count(*) FROM bench_changeovers'}
         if table in teaching:
             from pathlib import Path
             with teaching_transaction(Path(self.root) / 'teaching.sqlite3', write=False) as db:

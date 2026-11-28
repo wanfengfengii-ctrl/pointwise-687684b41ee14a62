@@ -40,17 +40,21 @@ python3 -B -m bench.server --db bench.sqlite3 --port 8766 --teaching-url http://
 | 试涂 | `POST /release` | `revision`, `glaze`, `targets` | 含固定修订、釉种及有序试格的作业 |
 | 试涂 | `GET /release` | `release` | 原冻结作业 |
 | 试涂 | `POST /session` | `session`, `desk` | 待备料场次 |
-| 试涂 | `POST /open` | `session`, `release`, `issue` | 已开放及已固定的领用 |
-| 试涂 | `GET /session`, `GET /session-state`, `GET /workbench` | `session` | 场记录、权威场况或本场试涂页 |
-| 试涂 | `POST /apply` | `session`, `cell`, `brush`, `operation` | 本次实涂首执或同参原执 |
-| 试涂 | `GET /receipt` | `session`, `operation` | 只读原执 |
-| 试涂 | `GET /review` | `session` | 即时讲评或已签快照 |
+| 试涂 | `POST /open` | `session`, `release`, `issue`，可选 `switchable` | 已开放及已固定的领用；`switchable` 选中为同场换色场 |
+| 试涂 | `GET /session`, `GET /session-state`, `GET /workbench` | `session` | 场记录、权威场况或本场试涂页（换色场另给可用釉色） |
+| 试涂 | `POST /apply` | `session`, `cell`, `brush`, `operation`，换色场加 `glaze` | 本次实涂首执或同参原执 |
+| 试涂 | `GET /receipt` | `session`, `operation` | 只读原执（换色场附 `glaze`、`cleaning`） |
+| 试涂 | `GET /review` | `session` | 即时讲评或已签快照（换色场列 `pending` 待核） |
 | 试涂 | `POST /finish` | `session`, `notes` | 关闭场次并签存讲评册 |
+| 试涂 | `POST /reconcile` | `session`, `operation` | 失答红单核回 `applied` 或 `not_applied` |
 | 试涂 | `GET /book` | `book` | 原讲评册 |
 | 备料 | `POST /load` | `brush`, `session`, `glaze` | 同次装填和领刷 |
+| 备料 | `POST /changeover` | `session`, `brush`, `operation`, `glaze=blue`，可选 `pending` | 实洗、清洗与蓝釉装填，含本次 `cleaning` 号 |
 | 备料 | `GET /brush`, `GET /issue`, `GET /fill` | `brush`, `issue` 或 `fill` | 刷具状态、当前领用或实填记录 |
 | 备料 | `POST /clean` | `brush`, `session` | 归还清洗记录 |
 | 备料 | `GET /cleaning` | `cleaning` | 指定归还清洗记录 |
+
+同场换色的完整裁决、待核核回与交错演练见 [CHANGEOVER.md](CHANGEOVER.md)。换色场的 `switchable` 在 JSON 用 `true`、网页选中提交 `1`；`pending` 在 JSON 为红单号数组、网页用逗号分隔，可留空。
 
 空选、重复、非整数或不属于可试集合的目标返回 422。开场材料或归属冲突、用错刷、同号异参、覆盖欠缺或清洗条件不足返回 409。欠格的 JSON 错误包含按稿序列出的 `missing` 与当前 `coverage`。关闭后同参仍可复领，首次试涂返回 409。查无此号返回 404，另一台无法查证时返回 503。结册与闭场同次提交，存储失败会留下仍可办理的原场次。
 
